@@ -22,7 +22,6 @@ set(include_dirs
     "platform/embedded"
     "platform/freertos"
     "platform/lwip"
-    "${IDF_PATH}/components/lwip/lwip/src/include"
     "include")
 
 set(src_dirs
@@ -51,7 +50,7 @@ if(${CONFIG_BTSTACK_AUDIO})
         set(exclude_srcs "btstack_audio_esp32_v5.c")
     endif()
 else()
-    set(exclude_srcs "btstack_audio_esp32_v4.c" "btstack_audio_esp32_v5.c")
+    set(exclude_srcs "btstack_audio_esp32_v4.c" "btstack_audio_esp32_v5.c" "es8388.c")
 endif()
 
 if(CONFIG_IDF_TARGET_ESP32)
@@ -65,13 +64,20 @@ set(priv_include_dirs
 set(priv_requires
         "nvs_flash"
         "bt"
-        "driver"
-        "lwip"
+        "esp_driver_uart"
+        "esp_driver_gpio"
         "vfs"
         )
+
+# Optional audio still consumes the legacy I2C API supplied by IDF's driver
+# component; the gateway build has audio disabled and needs neither dependency.
+if(CONFIG_BTSTACK_AUDIO)
+    list(APPEND priv_requires "driver" "esp_driver_i2s")
+endif()
 
 idf_component_register(SRC_DIRS "${src_dirs}"
                     EXCLUDE_SRCS "${exclude_srcs}"
                     INCLUDE_DIRS "${include_dirs}"
                     PRIV_INCLUDE_DIRS "${priv_include_dirs}"
+                    REQUIRES lwip
                     PRIV_REQUIRES ${priv_requires})

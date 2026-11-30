@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "bridge_status.h"
 #include "esp_event.h"
@@ -22,18 +23,11 @@
 #define BRIDGE_MAX_CLIENTS 4
 #define BRIDGE_HTTPD_SOCKET_BUDGET (BRIDGE_MAX_CLIENTS + 3)
 #define BRIDGE_MESSAGE_MAX 512
-#define BRIDGE_POST_HANDSHAKE_DELAY_MS 50
 
 static const char *TAG = "BRIDGE_NET";
 
 typedef struct {
 } ws_broadcast_t;
-
-typedef struct {
-    httpd_handle_t server;
-    int fd;
-    esp_timer_handle_t timer;
-} ws_connect_work_t;
 
 static httpd_handle_t s_server;
 static esp_netif_t *s_sta_netif;
@@ -170,6 +164,8 @@ static void close_fn(void *ctx, int sockfd)
 {
     clients_remove(sockfd);
     ESP_LOGI(TAG, "WS client disconnected fd=%d", sockfd);
+    // A custom HTTP-server close callback owns closing the underlying socket.
+    close(sockfd);
 }
 
 static void ws_broadcast_work(void *arg)
@@ -239,15 +235,6 @@ static esp_err_t healthz_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, json);
 }
 
-static void ws_connect_work_free(ws_connect_work_t *work)
-{
-    if (work->timer) {
-        esp_timer_delete(work->timer);
-        work->timer = NULL;
-    }
-    free(work);
-}
-
 static esp_err_t ws_send_connect_frame_async(httpd_handle_t server,
                                              int fd,
                                              const char *label,
@@ -276,109 +263,48 @@ static esp_err_t ws_send_connect_frame_async(httpd_handle_t server,
     return send_err;
 }
 
-static void ws_connect_work(void *arg)
+static esp_err_t ws_pre_handshake(httpd_req_t *req)
 {
-    ws_connect_work_t *work = arg;
-    char ready_text[BRIDGE_MESSAGE_MAX];
-    char ready_json[BRIDGE_MESSAGE_MAX];
-    httpd_ws_client_info_t fd_info;
-    esp_err_t send_err;
-
-    ESP_LOGI(TAG, "WS connect work start fd=%d", work->fd);
-
-    /*
-     * The websocket URI handler runs in the handshake path. Queueing work back
-     * onto the HTTP server task after a short defer keeps the first frames on
-     * the documented async-send path instead of creating a separate task.
-     */
-    fd_info = work->server ? httpd_ws_get_fd_info(work->server, work->fd) : HTTPD_WS_CLIENT_INVALID;
-    ESP_LOGI(TAG, "WS connect work fd=%d state=%d", work->fd, (int)fd_info);
-
-    if (!s_server ||
-        s_server != work->server ||
-        fd_info != HTTPD_WS_CLIENT_WEBSOCKET) {
-        ESP_LOGW(TAG, "WS connect work aborted fd=%d", work->fd);
-        ws_connect_work_free(work);
-        return;
+    // Reject before HTTP 101; after upgrade an HTTP error response is invalid.
+    if (!clients_has_capacity()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "bridge client limit reached");
+        return ESP_FAIL;
     }
-
-    bridge_status_format_ready_text(ready_text, sizeof(ready_text));
-    send_err = ws_send_connect_frame_async(work->server, work->fd, "ready_text", ready_text, sizeof(ready_text));
-    if (send_err != ESP_OK) {
-        ws_connect_work_free(work);
-        return;
-    }
-
-    bridge_status_format_ready_json(ready_json, sizeof(ready_json));
-    send_err = ws_send_connect_frame_async(work->server, work->fd, "ready_json", ready_json, sizeof(ready_json));
-    if (send_err != ESP_OK) {
-        ws_connect_work_free(work);
-        return;
-    }
-
-    if (!clients_try_add(work->fd)) {
-        ESP_LOGW(TAG, "WS client race lost during connect fd=%d", work->fd);
-    } else {
-        s_last_ws_connect_ms = uptime_ms();
-        ESP_LOGI(TAG, "WS client connected fd=%d", work->fd);
-    }
-
-    ws_connect_work_free(work);
+    return ESP_OK;
 }
 
-static void ws_connect_timer_cb(void *arg)
+static esp_err_t ws_post_handshake(httpd_req_t *req)
 {
-    ws_connect_work_t *work = arg;
-    esp_err_t err = httpd_queue_work(work->server, ws_connect_work, work);
+    char ready_text[BRIDGE_MESSAGE_MAX];
+    char ready_json[BRIDGE_MESSAGE_MAX];
+    int fd = httpd_req_to_sockfd(req);
 
-    ESP_LOGI(TAG, "WS connect queue fd=%d err=%s", work->fd, esp_err_to_name(err));
-    if (err != ESP_OK) {
-        ws_connect_work_free(work);
+    /* IDF 6 skips the URI handler during upgrade. This callback runs on the
+     * server task after the socket becomes a WebSocket; no timer is needed.
+     * Despite its name, send_frame_async sends before returning, so these
+     * stack buffers remain valid for the duration of both sends. */
+    bridge_status_format_ready_text(ready_text, sizeof(ready_text));
+    if (ws_send_connect_frame_async(req->handle, fd, "ready_text", ready_text,
+                                    sizeof(ready_text)) != ESP_OK) {
+        return ESP_FAIL;
     }
+    bridge_status_format_ready_json(ready_json, sizeof(ready_json));
+    if (ws_send_connect_frame_async(req->handle, fd, "ready_json", ready_json,
+                                    sizeof(ready_json)) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    // The server serializes pre/post callbacks, so admission cannot race here.
+    if (!clients_try_add(fd)) {
+        return ESP_FAIL;
+    }
+    s_last_ws_connect_ms = uptime_ms();
+    ESP_LOGI(TAG, "WS client connected fd=%d", fd);
+    return ESP_OK;
 }
 
 static esp_err_t ws_handler(httpd_req_t *req)
 {
-    if (req->method == HTTP_GET) {
-        ws_connect_work_t *work;
-        int fd = httpd_req_to_sockfd(req);
-        esp_timer_create_args_t timer_args = {0};
-        esp_err_t err;
-
-        if (!clients_has_capacity()) {
-            httpd_resp_set_status(req, "503 Service Unavailable");
-            return httpd_resp_sendstr(req, "bridge client limit reached");
-        }
-
-        work = calloc(1, sizeof(*work));
-        if (!work) {
-            httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "bridge connect worker alloc failed");
-        }
-        work->server = req->handle;
-        work->fd = fd;
-        timer_args.callback = ws_connect_timer_cb;
-        timer_args.arg = work;
-        timer_args.name = "ws_connect";
-
-        err = esp_timer_create(&timer_args, &work->timer);
-        if (err != ESP_OK) {
-            free(work);
-            httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "bridge connect timer create failed");
-        }
-
-        err = esp_timer_start_once(work->timer, BRIDGE_POST_HANDSHAKE_DELAY_MS * 1000ULL);
-        if (err != ESP_OK) {
-            ws_connect_work_free(work);
-            httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "bridge connect timer start failed");
-        }
-        ESP_LOGI(TAG, "WS connect timer armed fd=%d delay_ms=%d", fd, BRIDGE_POST_HANDSHAKE_DELAY_MS);
-
-        return ESP_OK;
-    }
-
     httpd_ws_frame_t frame = {0};
     frame.type = HTTPD_WS_TYPE_TEXT;
     if (httpd_ws_recv_frame(req, &frame, 0) != ESP_OK) {
@@ -418,6 +344,8 @@ static httpd_handle_t start_webserver(void)
         .method = HTTP_GET,
         .handler = ws_handler,
         .is_websocket = true,
+        .ws_pre_handshake_cb = ws_pre_handshake,
+        .ws_post_handshake_cb = ws_post_handshake,
     };
     static httpd_uri_t healthz = {
         .uri = "/healthz",

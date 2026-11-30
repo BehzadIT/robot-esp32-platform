@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -51,25 +52,82 @@ def repo() -> dict[str, Any]:
     return {"name": "esp32", "sha": sha, "dirty": dirty}
 
 
+SUPPORTED_IDF = "6.1.1"
+
+
+def idf_selection(environ=None, registry=None) -> tuple[Path, Path]:
+    """Explicit SDK overrides fail closed; otherwise use EIM's finished selection."""
+    env = os.environ if environ is None else environ
+    if "IDF_PATH" in env:
+        if not env["IDF_PATH"]:
+            raise ValueError("IDF_PATH is empty")
+        root = Path(env["IDF_PATH"])
+        activation = root / "export.sh"
+    else:
+        registry = registry or Path.home() / ".espressif/tools/eim_idf.json"
+        try:
+            data = json.loads(Path(registry).read_text(encoding="utf-8"))
+            if data.get("version") != "3.0":
+                raise ValueError("Unsupported EIM registry format")
+            selected = data.get("idfSelectedId")
+            entries = [entry for entry in data["idfInstalled"] if selected and entry["id"] == selected]
+            if len(entries) != 1 or entries[0].get("status") != "finished":
+                raise ValueError("EIM must select exactly one finished installation")
+            entry = entries[0]
+            if entry["name"] != "v" + SUPPORTED_IDF:
+                raise ValueError("EIM must select v" + SUPPORTED_IDF)
+            root, activation = Path(entry["path"]), Path(entry["activationScript"])
+        except (OSError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"Cannot resolve selected EIM installation: {exc}") from exc
+    if not (root / "tools/idf.py").is_file() or not activation.is_file():
+        raise ValueError("Selected ESP-IDF SDK or activation script is missing")
+    return root, activation
+
+
 def idf_root() -> Path | None:
-    configured = os.environ.get("IDF_PATH")
-    candidates = [Path(configured)] if configured else []
-    candidates.append(Path.home() / "Projects" / "esp-idf")
-    return next((path for path in candidates if (path / "export.sh").is_file()), None)
+    try:
+        return idf_selection()[0]
+    except ValueError:
+        return None
+
+
+def idf_version(output: str) -> str | None:
+    match = re.search(r"^ESP-IDF v(\S+)\s*$", output, re.MULTILINE)
+    return match.group(1) if match else None
 
 
 def idf_run(arguments: list[str], timeout: int = 1800) -> tuple[subprocess.CompletedProcess[str], int]:
-    root = idf_root()
-    if root is None:
-        return subprocess.CompletedProcess(arguments, 127, "", "ESP-IDF export.sh not found"), 0
-    command = f"source {shlex.quote(str(root / 'export.sh'))} >/dev/null && idf.py " + " ".join(shlex.quote(arg) for arg in arguments)
+    try:
+        root, activation = idf_selection()
+    except ValueError as exc:
+        return subprocess.CompletedProcess(arguments, 127, "", str(exc)), 0
+    # Check the activated SDK before invoking any build or device operation.
+    prefix = f"source {shlex.quote(str(activation))} >/dev/null && "
+    version_command = prefix + "idf.py --version"
+    started = time.monotonic()
+    try:
+        probe = subprocess.run(["bash", "-lc", version_command], cwd=ROOT,
+                               text=True, capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(arguments, 127, "", f"SDK activation failed: {exc}"), int((time.monotonic() - started) * 1000)
+    if probe.returncode or idf_version(probe.stdout) != SUPPORTED_IDF:
+        return subprocess.CompletedProcess(arguments, 127, probe.stdout,
+            probe.stderr + "\nRequire activated ESP-IDF " + SUPPORTED_IDF), 0
+    if arguments == ["--version"]:
+        return probe, 0
+    command = prefix + "idf.py " + " ".join(shlex.quote(arg) for arg in arguments)
     env = dict(os.environ)
     env.setdefault("XDG_CACHE_HOME", "/tmp/ai-robot-esp32-cache")
     started = time.monotonic()
     try:
         completed = subprocess.run(["bash", "-lc", command], cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
-        completed = subprocess.CompletedProcess(arguments, 124, exc.stdout or "", exc.stderr or "timeout")
+        # TimeoutExpired can contain bytes even with text=True.
+        stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or ""
+        stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr or "timeout"
+        completed = subprocess.CompletedProcess(arguments, 124, stdout, stderr)
+    except OSError as exc:
+        completed = subprocess.CompletedProcess(arguments, 127, "", str(exc))
     return completed, int((time.monotonic() - started) * 1000)
 
 
@@ -87,14 +145,23 @@ def doctor() -> dict[str, Any]:
         path = shutil.which(name)
         value["checks"].append(item(f"esp32.tool.{name}", "pass" if path else "blocked", f"{name} available", path or "not found", category=None if path else "missing_tool"))
     root = idf_root()
-    value["checks"].append(item("esp32.idf", "pass" if root else "blocked", "ESP-IDF installation with export.sh", str(root) if root else "not found", category=None if root else "environment_missing"))
+    value["checks"].append(item("esp32.idf", "pass" if root else "blocked", "selected ESP-IDF SDK and activation script", str(root) if root else "not found", category=None if root else "environment_missing"))
+    version = None
+    if not root:
+        try:
+            idf_selection()
+        except ValueError as exc:
+            value["checks"][-1]["observed"] = str(exc)
     if root:
         completed, duration = idf_run(["--version"], 60)
-        active = completed.returncode == 0
+        version = idf_version(completed.stdout)
+        active = completed.returncode == 0 and version == SUPPORTED_IDF
         value["checks"].append(item("esp32.idf.environment", "pass" if active else "blocked", "activatable ESP-IDF Python environment", (completed.stdout + "\n" + completed.stderr).strip(), duration, None if active else "environment_missing", completed.returncode))
         if not active:
-            value["safe_next_action"] = "Install or repair the ESP-IDF 5.5 Python environment, then rerun doctor."
-    value["environment"] = {"platform": "esp32", "target": "esp32", "idf_installation": bool(root), "software_tools": [{"name": "esp-idf", "version": "5.5", "source": "IDF checkout"}], "read_only": True}
+            value["safe_next_action"] = "Install or repair the ESP-IDF 6.1.1 Python environment, then rerun doctor."
+    value["environment"] = {"platform": "esp32", "target": "esp32", "idf_installation": bool(root), "software_tools": [{"name": "esp-idf", "version": version, "source": "activated SDK"}], "read_only": True}
+    if not root:
+        value["safe_next_action"] = "Select a finished ESP-IDF 6.1.1 installation in EIM or repair IDF_PATH, then rerun doctor."
     return finish(value)
 
 
@@ -104,7 +171,7 @@ def verify(scenario: str, device_json: str | None) -> dict[str, Any]:
     value["scenario"] = scenario
     value["scenario_version"] = 1
     value["repositories"] = [repo()]
-    value["environment"] = {"platform": "esp32", "target": "esp32", "software_tools": [{"name": "esp-idf", "version": "5.5", "source": "IDF checkout"}]}
+    value["environment"] = {"platform": "esp32", "target": "esp32", "software_tools": [{"name": "esp-idf", "version": None, "source": "activated SDK"}]}
     if scenario in {"ESP32-WS-001", "BACKPRESSURE-001"}:
         value["checks"].append(item(f"esp32.scenario.{scenario.lower()}", "blocked", "instrumented scenario assertions", "runtime endpoint/fixture and identified devices are not yet available", category="human_action_required"))
         value["safe_next_action"] = "Connect and alias the gateway, then add the declared runtime probe fixture."
@@ -116,12 +183,14 @@ def verify(scenario: str, device_json: str | None) -> dict[str, Any]:
             return finish(value)
         device_data = json.loads(Path(device_json).read_text(encoding="utf-8"))
         arguments = ["-p", device_data["observed"]["port"], *arguments]
-    completed, duration = idf_run(arguments)
+    probe, _ = idf_run(["--version"], 60)
+    value["environment"]["software_tools"][0]["version"] = idf_version(probe.stdout)
+    completed, duration = idf_run(arguments) if probe.returncode == 0 else (probe, 0)
     outcome = "pass" if completed.returncode == 0 else "fail" if completed.returncode not in {127} else "blocked"
     category = None if outcome == "pass" else "environment_missing" if outcome == "blocked" else "flash_failed" if scenario == "esp32-device" else "build_failed"
     value["checks"].append(item(f"esp32.idf.{scenario}", outcome, f"idf.py {' '.join(arguments)} succeeds", (completed.stdout + "\n" + completed.stderr).strip(), duration, category, completed.returncode, ["idf.py", *arguments]))
     if outcome == "blocked":
-        value["safe_next_action"] = "Install or repair the ESP-IDF 5.5 Python environment, then rerun this scenario."
+        value["safe_next_action"] = "Install or repair the ESP-IDF 6.1.1 Python environment, then rerun this scenario."
     return finish(value)
 
 

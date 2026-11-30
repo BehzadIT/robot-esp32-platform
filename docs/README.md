@@ -25,3 +25,31 @@ When available, read:
 - `../../docs/overview/current-architecture.md`
 - `../../docs/interfaces/telemetry-protocol.md`
 - `../../docs/control-and-apps/esp32-telemetry-bridge.md`
+
+## Supported ESP-IDF Toolchain
+
+ESP-IDF **6.1.1** is the sole supported SDK for classic `esp32`.
+The adapter honors an explicit `IDF_PATH` without fallback. Otherwise it reads
+EIM registry format 3.0 at `~/.espressif/tools/eim_idf.json`, selects the finished
+`idfSelectedId` installation, and uses its `activationScript`. An invalid or
+unsupported selection blocks execution. Doctor reports `idf.py --version`
+from the activated environment; a configured version is not runtime evidence.
+
+Declare split driver components at each direct consumer (`esp_driver_uart`,
+`esp_driver_gpio`); transitive dependencies can hide missing declarations.
+BTstack excludes its unused ES8388 codec when audio is disabled. Optional audio
+uses `esp_driver_i2s` and the still-legacy I2C API supplied by `driver` in IDF 6.
+The robot configuration keeps audio disabled; optional audio is not qualified.
+
+Use `python3 -m unittest discover -s tests -v` for adapter and migration checks.
+A clean build qualifies host compilation only. The bounded gateway device
+checks pass in parent EV-2026-006. The owner rescaled US-006 to the completed
+migration and gateway correction; extended isolated qualification and legacy
+SDK cleanup are explicitly deferred, not passed.
+
+The regenerated configuration retains `CONFIG_IDF_INIT_VERSION="5.5.0"` as
+historical provenance: IDF defines it as the version used at first generation,
+not the active toolchain. The file header, generated lock, and actual activated
+version identify 6.1.1. IDF 6 raises `LWIP_DHCP_OPTIONS_LEN` from 68 to its new
+minimum 69. Initial Wi-Fi connection and bounded gateway lifecycle checks
+passed; outage/recovery and extended network qualification remain deferred.

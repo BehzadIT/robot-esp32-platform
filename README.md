@@ -31,3 +31,10 @@ This repository contains the ESP32 firmware platform for the robot project.
 - Shared architecture and subsystem boundaries live in `../docs` when this repo
   is checked out inside the parent `ai-robot` workspace.
 - ESP32-specific implementation documentation lives in `docs/`.
+
+## Supported ESP-IDF Toolchain
+
+ESP-IDF **6.1.1** is the sole supported SDK for classic `esp32`.
+Run `python3 tools/robot_adapter.py doctor --json` to check the selected SDK and
+`python3 -m unittest discover -s tests -v` for host regression checks.
+See [SDK selection and migration constraints](docs/README.md#supported-esp-idf-toolchain).

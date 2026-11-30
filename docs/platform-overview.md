@@ -47,3 +47,11 @@ Prefer one ESP32 HTTP/WebSocket server with multiple routes such as `/ws/logs`,
 - ESP32 owns telemetry transport, controller-input transport, robot wireless
   gateway support, and bounded command transport when enabled.
 - Future ESP32 features must preserve this boundary unless the canonical architecture docs are intentionally changed.
+
+## Observed integration state — 2026-11-30
+
+The gateway runs ESP-IDF 6.1.1 with verified readiness, concurrent clients,
+disconnect/reconnect and capacity rejection. The connected Pico identifies as
+`robot_pico_control_no_wifi`, a USB-heartbeat skeleton with no UART/control
+integration. The capabilities listed above describe ESP32 implementation, not
+a qualified end-to-end controller or live Pico log path for this combination.
