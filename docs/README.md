@@ -8,6 +8,7 @@ Use the parent `../docs` directory only when this repo is checked out inside the
 repository.
 
 ## Documents
+- `development-workflow.md`: runtime selection, deployment, USB diagnostics and task-based development guidance.
 - `platform-overview.md`: repo identity and current ESP32 role.
 - `telemetry-bridge.md`: UART-to-WebSocket bridge behavior and diagnostics.
 - `code-documentation.md`: how to document ESP32 C transport code, boundaries,
@@ -21,10 +22,10 @@ tracked build to ESP-IDF. Flash, monitor, WebSocket, and backpressure scenarios
 are separately gated and do not grant control authority to the ESP32.
 
 ## Parent Context
-When available, read:
-- `../../docs/overview/current-architecture.md`
-- `../../docs/interfaces/telemetry-protocol.md`
-- `../../docs/control-and-apps/esp32-telemetry-bridge.md`
+
+When integrated, follow `../../AGENTS.md` for task-dependent shared references.
+Load protocol, wiring and hardware records when the task depends on them rather
+than rereading the entire parent documentation set for every local change.
 
 ## Supported ESP-IDF Toolchain
 

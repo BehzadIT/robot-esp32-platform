@@ -194,6 +194,27 @@ def verify(scenario: str, device_json: str | None) -> dict[str, Any]:
     return finish(value)
 
 
+def monitor(device_json: str, duration: float, output: str) -> dict[str, Any]:
+    value = base("esp32 monitor", "device")
+    value['environment'] = {'read_only': False, 'console_attachment_may_reset': True,
+                            'baud': 115200, 'dtr': False, 'rts': False}
+    try:
+        sys.path.insert(0, str(ROOT.parent / 'tools'))
+        from robotlib.core import capture_serial
+        device = json.loads(Path(device_json).read_text(encoding='utf-8'))
+        capture = capture_serial(device['observed']['port'], duration, Path(output),
+                                 dtr=False, rts=False)
+        value['artifacts'].append({'path': capture['path'], 'kind': 'local-serial-capture'})
+        value['environment']['capture'] = capture
+        value['checks'].append(item('esp32.console', 'pass' if capture['bytes'] else 'inconclusive',
+                                    'bounded USB console observation',
+                                    f"Received {capture['bytes']} bytes; silence does not establish firmware failure."))
+    except (OSError, ValueError, ImportError) as exc:
+        value['checks'].append(item('esp32.console', 'blocked', 'available console and output file',
+                                    str(exc), category='environment_missing'))
+    return finish(value)
+
+
 def main() -> int:
     as_json = "--json" in sys.argv
     argv = [arg for arg in sys.argv[1:] if arg != "--json"]
@@ -205,8 +226,12 @@ def main() -> int:
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("scenario")
     verify_parser.add_argument("--device-json")
+    monitor_parser = sub.add_parser('monitor')
+    monitor_parser.add_argument('--device-json', required=True)
+    monitor_parser.add_argument('--duration', type=float, default=10)
+    monitor_parser.add_argument('--output', required=True)
     args = parser.parse_args(argv)
-    value = describe() if args.command == "describe" else doctor() if args.command in {"doctor", "inventory"} else verify(args.scenario, args.device_json)
+    value = monitor(args.device_json, args.duration, args.output) if args.command == 'monitor' else describe() if args.command == "describe" else doctor() if args.command in {"doctor", "inventory"} else verify(args.scenario, args.device_json)
     print(json.dumps(value, indent=2, sort_keys=True) if as_json else f"{value['command']}: {value['outcome']}")
     return 0 if value["outcome"] == "pass" else 20 if value["outcome"] == "blocked" else 10
 
