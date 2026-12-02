@@ -16,12 +16,12 @@ from urllib.request import build_opener, ProxyHandler
 
 
 class Client:
-    def __init__(self, host):
+    def __init__(self, host, route="/ws/logs"):
         self.socket = socket.create_connection((host, 80), timeout=5)
         self.buffer = b''
         try:
             key = base64.b64encode(os.urandom(16)).decode()
-            self.socket.sendall((f'GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n'
+            self.socket.sendall((f'GET {route} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n'
                                  f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
                                  'Sec-WebSocket-Version: 13\r\n\r\n').encode())
             while b'\r\n\r\n' not in self.buffer:
@@ -44,7 +44,7 @@ class Client:
             if 'ready' not in self.ready[0].lower():
                 raise RuntimeError('Missing readiness text')
             ready = json.loads(self.ready[1])
-            if ready.get('state') != 'ready' or ready.get('ws_path') != '/ws':
+            if ready.get('state') != 'ready' or ready.get('ws_path') != '/ws/logs':
                 raise RuntimeError('Invalid readiness status')
         except BaseException:
             self.close()
@@ -76,6 +76,12 @@ class Client:
         return self.read(length).decode()
 
     def close(self):
+        # Unblock another thread's recv before closing the descriptor. close()
+        # alone may leave that receive holding the connection until timeout.
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.socket.close()
 
 

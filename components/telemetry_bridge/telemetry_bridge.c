@@ -29,7 +29,7 @@
 #define UART_IDLE_MS 5000
 #define WARNING_RATE_LIMIT_MS 5000
 #define TRUNCATION_SUFFIX " [truncated]"
-#define TRUNCATION_PREFIX_MAX (BRIDGE_BACKLOG_LINE_MAX - (sizeof(TRUNCATION_SUFFIX) - 1))
+#define TRUNCATION_PREFIX_MAX (BRIDGE_UART_LINE_MAX - (sizeof(TRUNCATION_SUFFIX) - 1))
 
 static const char *TAG = "TELEMETRY";
 static QueueHandle_t s_line_q;
@@ -91,13 +91,12 @@ static void publish_system_line(const char *line)
         return;
     }
 
-    bridge_status_record_backlog_line(line);
     bridge_network_broadcast_text(line);
 }
 
 static void emit_warning_if_due(bridge_warning_type_t type)
 {
-    char line[BRIDGE_BACKLOG_LINE_MAX + 1];
+    char line[BRIDGE_UART_LINE_MAX + 1];
 
     /*
      * Warnings remain visible to operators, but they are rate-limited so a
@@ -123,7 +122,6 @@ static void publish_live_line(const char *line)
         return;
     }
 
-    bridge_status_record_backlog_line(line);
     if (xQueueSend(s_line_q, line, 0) != pdTRUE) {
         bridge_status_note_dropped_line();
         emit_warning_if_due(BRIDGE_WARNING_LINE_DROPPED);
@@ -210,7 +208,7 @@ static void reset_uart_line_state(char *line, size_t *line_len, bool *line_trunc
 
 static void ws_sender_task(void *arg)
 {
-    char line[BRIDGE_BACKLOG_LINE_MAX + 1];
+    char line[BRIDGE_UART_LINE_MAX + 1];
 
     (void)arg;
 
@@ -225,7 +223,7 @@ static void uart_event_task(void *arg)
 {
     uart_event_t event;
     uint8_t chunk[UART_READ_CHUNK];
-    char line[BRIDGE_BACKLOG_LINE_MAX + 1];
+    char line[BRIDGE_UART_LINE_MAX + 1];
     size_t line_len = 0;
     bool line_truncated = false;
 
@@ -291,7 +289,7 @@ static void uart_event_task(void *arg)
 
 void telemetry_bridge_start(void)
 {
-    s_line_q = xQueueCreate(LINE_QUEUE_DEPTH, BRIDGE_BACKLOG_LINE_MAX + 1);
+    s_line_q = xQueueCreate(LINE_QUEUE_DEPTH, BRIDGE_UART_LINE_MAX + 1);
     bridge_network_start();
 
     uart_config_t uc = {

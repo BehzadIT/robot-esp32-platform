@@ -1,0 +1,25 @@
+menu "Gateway bench log fixture (US-008)"
+config BRIDGE_LOG_TEST_HZ
+    int "Labeled bench lines per second (0 disables injection)"
+    range 0 1000
+    default 0
+    help
+        Finite ESP32-generated test traffic through the production broadcast path.
+        Never identifies traffic as Pico-originated. Ordinary builds keep zero.
+config BRIDGE_LOG_TEST_LINES
+    int "Number of fixture lines before stopping"
+    range 1 60000
+    default 300
+config BRIDGE_LOG_TEST_START_DELAY_MS
+    int "Delay after two registered clients before fixture starts (ms)"
+    range 1000 30000
+    default 2000
+config BRIDGE_LOG_TEST_FAIL_SEND_AT
+    int "Fail exactly this socket send attempt (0 disables fault)"
+    range 0 1000000
+    default 0
+    depends on BRIDGE_LOG_TEST_HZ > 0
+    help
+        Finite bench-only fault through the actual production send seam. Choose
+        an attempt beyond readiness (e.g. 100). Affects one session only.
+endmenu

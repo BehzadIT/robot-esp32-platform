@@ -21,11 +21,7 @@ typedef struct {
     uint32_t uart_buffer_full_events;
     uint32_t uart_frame_errors;
     uint32_t uart_parity_errors;
-    uint32_t backlog_overwrites;
     uint64_t last_warning_emit_ms[BRIDGE_WARNING_TYPE_COUNT];
-    char backlog[BRIDGE_BACKLOG_LINES][BRIDGE_BACKLOG_LINE_MAX + 1];
-    size_t backlog_head;
-    size_t backlog_count;
 } bridge_status_runtime_t;
 
 static bridge_status_runtime_t s_status;
@@ -112,12 +108,6 @@ void bridge_status_note_uart_line(void)
     status_unlock();
 }
 
-void bridge_status_note_backlog_overwrite(void)
-{
-    status_lock();
-    ++s_status.backlog_overwrites;
-    status_unlock();
-}
 
 void bridge_status_note_dropped_line(void)
 {
@@ -181,27 +171,6 @@ bool bridge_status_warning_should_emit(bridge_warning_type_t type, uint64_t min_
     return should_emit;
 }
 
-void bridge_status_record_backlog_line(const char *text)
-{
-    size_t index;
-
-    if (!text || !text[0]) {
-        return;
-    }
-
-    status_lock();
-    if (s_status.backlog_count == BRIDGE_BACKLOG_LINES) {
-        index = s_status.backlog_head;
-        s_status.backlog_head = (s_status.backlog_head + 1U) % BRIDGE_BACKLOG_LINES;
-        ++s_status.backlog_overwrites;
-    } else {
-        index = (s_status.backlog_head + s_status.backlog_count) % BRIDGE_BACKLOG_LINES;
-        ++s_status.backlog_count;
-    }
-
-    snprintf(s_status.backlog[index], sizeof(s_status.backlog[index]), "%s", text);
-    status_unlock();
-}
 
 void bridge_status_snapshot(bridge_status_snapshot_t *snapshot)
 {
@@ -222,14 +191,12 @@ void bridge_status_snapshot(bridge_status_snapshot_t *snapshot)
     snapshot->last_uart_line_seen = s_status.last_uart_line_seen;
     snapshot->last_uart_line_age_ms =
         s_status.last_uart_line_seen ? (now_ms - s_status.last_uart_line_ms) : 0;
-    snapshot->backlog_lines = (uint32_t)s_status.backlog_count;
     snapshot->dropped_lines = s_status.dropped_lines;
     snapshot->truncated_lines = s_status.truncated_lines;
     snapshot->uart_fifo_overflows = s_status.uart_fifo_overflows;
     snapshot->uart_buffer_full_events = s_status.uart_buffer_full_events;
     snapshot->uart_frame_errors = s_status.uart_frame_errors;
     snapshot->uart_parity_errors = s_status.uart_parity_errors;
-    snapshot->backlog_overwrites = s_status.backlog_overwrites;
     status_unlock();
 
     snapshot->uptime_ms = now_ms;
@@ -283,24 +250,21 @@ void bridge_status_format_health_json(char *buffer, size_t buffer_len)
             "{\"status\":\"ok\",\"wifi_state\":\"%s\",\"ip\":\"%s\","
             "\"ws_path\":\"%s\",\"ws_clients\":%lu,\"uart_seen_since_boot\":%s,"
             "\"uptime_ms\":%llu,\"last_uart_line_age_ms\":null,"
-            "\"backlog_lines\":%lu,\"dropped_lines\":%lu,\"truncated_lines\":%lu,"
+            "\"dropped_lines\":%lu,\"truncated_lines\":%lu,"
             "\"uart_fifo_overflows\":%lu,\"uart_buffer_full_events\":%lu,"
-            "\"uart_frame_errors\":%lu,\"uart_parity_errors\":%lu,"
-            "\"backlog_overwrites\":%lu}",
+            "\"uart_frame_errors\":%lu,\"uart_parity_errors\":%lu}",
             bridge_status_wifi_state_string(snapshot.wifi_state),
             snapshot.ip[0] ? snapshot.ip : "0.0.0.0",
             snapshot.ws_path,
             (unsigned long)snapshot.ws_clients,
             snapshot.uart_seen_since_boot ? "true" : "false",
             (unsigned long long)snapshot.uptime_ms,
-            (unsigned long)snapshot.backlog_lines,
             (unsigned long)snapshot.dropped_lines,
             (unsigned long)snapshot.truncated_lines,
             (unsigned long)snapshot.uart_fifo_overflows,
             (unsigned long)snapshot.uart_buffer_full_events,
             (unsigned long)snapshot.uart_frame_errors,
-            (unsigned long)snapshot.uart_parity_errors,
-            (unsigned long)snapshot.backlog_overwrites
+            (unsigned long)snapshot.uart_parity_errors
         );
         return;
     }
@@ -311,10 +275,9 @@ void bridge_status_format_health_json(char *buffer, size_t buffer_len)
         "{\"status\":\"ok\",\"wifi_state\":\"%s\",\"ip\":\"%s\","
         "\"ws_path\":\"%s\",\"ws_clients\":%lu,\"uart_seen_since_boot\":%s,"
         "\"uptime_ms\":%llu,\"last_uart_line_age_ms\":%llu,"
-        "\"backlog_lines\":%lu,\"dropped_lines\":%lu,\"truncated_lines\":%lu,"
+        "\"dropped_lines\":%lu,\"truncated_lines\":%lu,"
         "\"uart_fifo_overflows\":%lu,\"uart_buffer_full_events\":%lu,"
-        "\"uart_frame_errors\":%lu,\"uart_parity_errors\":%lu,"
-        "\"backlog_overwrites\":%lu}",
+        "\"uart_frame_errors\":%lu,\"uart_parity_errors\":%lu}",
         bridge_status_wifi_state_string(snapshot.wifi_state),
         snapshot.ip[0] ? snapshot.ip : "0.0.0.0",
         snapshot.ws_path,
@@ -322,13 +285,11 @@ void bridge_status_format_health_json(char *buffer, size_t buffer_len)
         snapshot.uart_seen_since_boot ? "true" : "false",
         (unsigned long long)snapshot.uptime_ms,
         (unsigned long long)snapshot.last_uart_line_age_ms,
-        (unsigned long)snapshot.backlog_lines,
         (unsigned long)snapshot.dropped_lines,
         (unsigned long)snapshot.truncated_lines,
         (unsigned long)snapshot.uart_fifo_overflows,
         (unsigned long)snapshot.uart_buffer_full_events,
         (unsigned long)snapshot.uart_frame_errors,
-        (unsigned long)snapshot.uart_parity_errors,
-        (unsigned long)snapshot.backlog_overwrites
+        (unsigned long)snapshot.uart_parity_errors
     );
 }

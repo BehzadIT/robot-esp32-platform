@@ -39,7 +39,13 @@ class WebSocketLifecycleTests(unittest.TestCase):
 #define ESP_LOGI(...) ((void)0)
 #define close test_close
 typedef int esp_err_t;
-typedef struct { void *handle; int fd; } httpd_req_t;
+typedef struct { void *handle; int fd; const char *uri; } httpd_req_t;
+static int ws_nonblocking_send;
+#define BRIDGE_WS_TCP_NODELAY 1
+#define IPPROTO_TCP 6
+#define TCP_NODELAY 1
+static int setsockopt(int fd,int proto,int opt,const void *v,size_t n) { return 0; }
+static int httpd_sess_set_send_override(void *h,int fd,int fn) { return 0; }
 static bool capacity = true;
 static int sends, fail_at, additions, removals, closes, last_fd;
 static char status[64];
@@ -60,7 +66,7 @@ static int test_close(int fd) { ++closes; assert(fd==last_fd); return 0; }
 '''
         assertions = r'''
 int main(void) {
-    httpd_req_t request = { .handle=(void*)1, .fd=7 };
+    httpd_req_t request = { .handle=(void*)1, .fd=7, .uri="/ws/logs" };
     capacity=false;
     assert(ws_pre_handshake(&request)==ESP_FAIL);
     assert(strcmp(status,"503 Service Unavailable")==0);
